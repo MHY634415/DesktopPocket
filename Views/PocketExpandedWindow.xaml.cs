@@ -326,12 +326,76 @@ namespace DesktopPocket.Views
             };
             menu.Items.Add(openItem);
 
-            MenuItem locateItem = new MenuItem { Header = "打开文件所在位置" };
+            MenuItem runAsAdminItem = new MenuItem { Header = "以管理员身份运行" };
+            runAsAdminItem.Click += delegate
+            {
+                try
+                {
+                    PocketStorageService.LaunchItemAsAdmin(item);
+                    SafeClose();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("以管理员身份运行失败：" + ex.Message, "DesktopPocket", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            };
+            menu.Items.Add(runAsAdminItem);
+
+            MenuItem locateItem = new MenuItem { Header = "打开文件所在的位置" };
             locateItem.Click += delegate
             {
                 PocketStorageService.OpenContainingFolder(item);
+                SafeClose();
             };
             menu.Items.Add(locateItem);
+
+            MenuItem copyPathItem = new MenuItem { Header = "复制文件地址" };
+            copyPathItem.Click += delegate
+            {
+                string pathText = PocketStorageService.GetCopyablePath(item);
+                if (!string.IsNullOrEmpty(pathText))
+                {
+                    try
+                    {
+                        Clipboard.SetText(pathText);
+                    }
+                    catch
+                    {
+                    }
+                }
+            };
+            menu.Items.Add(copyPathItem);
+
+            menu.Items.Add(new Separator());
+
+            MenuItem renameItem = new MenuItem { Header = "重命名" };
+            renameItem.Click += delegate
+            {
+                _isContextMenuOpen = true;
+                try
+                {
+                    string newName = PocketCardWindow.PromptForName("重命名应用/文件", "请输入新的显示名称：", item.DisplayName);
+                    if (!string.IsNullOrWhiteSpace(newName))
+                    {
+                        item.DisplayName = newName.Trim();
+                        RefreshItems();
+                        _ownerCard.RefreshView();
+                        App.CurrentApp.SaveState();
+                    }
+                }
+                finally
+                {
+                    _isContextMenuOpen = false;
+                }
+            };
+            menu.Items.Add(renameItem);
+
+            MenuItem propertiesItem = new MenuItem { Header = "属性" };
+            propertiesItem.Click += delegate
+            {
+                PocketStorageService.ShowFileProperties(item);
+            };
+            menu.Items.Add(propertiesItem);
 
             MenuItem moveMenu = new MenuItem { Header = "移动到其他收纳盒" };
             List<PocketGroup> allGroups = App.CurrentApp.Groups;

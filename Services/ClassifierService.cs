@@ -256,7 +256,7 @@ namespace DesktopPocket.Services
                    ext == ".mkv" || ext == ".avi" || ext == ".mov";
         }
 
-        private static string ResolveShortcutTarget(string lnkPath)
+        public static string ResolveShortcutTarget(string lnkPath)
         {
             try
             {

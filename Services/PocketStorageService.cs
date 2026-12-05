@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -811,9 +812,61 @@ namespace DesktopPocket.Services
             Process.Start(psi);
         }
 
-        public static void OpenContainingFolder(PocketItem item)
+        public static void LaunchItemAsAdmin(PocketItem item)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            string path = item.EffectivePath;
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            string targetPath = path;
+            if (string.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                string resolved = ClassifierService.ResolveShortcutTarget(path);
+                if (!string.IsNullOrEmpty(resolved) && File.Exists(resolved))
+                {
+                    targetPath = resolved;
+                }
+            }
+
+            ProcessStartInfo psi = new ProcessStartInfo
+            {
+                FileName = targetPath,
+                Verb = "runas",
+                UseShellExecute = true
+            };
+            Process.Start(psi);
+        }
+
+        public static string GetCopyablePath(PocketItem item)
         {
             if (item == null || string.IsNullOrEmpty(item.EffectivePath))
+            {
+                return string.Empty;
+            }
+
+            string path = item.EffectivePath;
+            if (string.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                string resolved = ClassifierService.ResolveShortcutTarget(path);
+                if (!string.IsNullOrEmpty(resolved) && (File.Exists(resolved) || Directory.Exists(resolved)))
+                {
+                    return resolved;
+                }
+            }
+            return path;
+        }
+
+        public static void OpenContainingFolder(PocketItem item)
+        {
+            string target = GetCopyablePath(item);
+            if (string.IsNullOrEmpty(target))
             {
                 return;
             }
@@ -821,10 +874,57 @@ namespace DesktopPocket.Services
             ProcessStartInfo psi = new ProcessStartInfo
             {
                 FileName = "explorer.exe",
-                Arguments = string.Format("/select,\"{0}\"", item.EffectivePath),
+                Arguments = string.Format("/select,\"{0}\"", target),
                 UseShellExecute = true
             };
             Process.Start(psi);
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct SHELLEXECUTEINFO
+        {
+            public int cbSize;
+            public uint fMask;
+            public IntPtr hwnd;
+            [MarshalAs(UnmanagedType.LPTStr)]
+            public string lpVerb;
+            [MarshalAs(UnmanagedType.LPTStr)]
+            public string lpFile;
+            [MarshalAs(UnmanagedType.LPTStr)]
+            public string lpParameters;
+            [MarshalAs(UnmanagedType.LPTStr)]
+            public string lpDirectory;
+            public int nShow;
+            public IntPtr hInstApp;
+            public IntPtr lpIDList;
+            [MarshalAs(UnmanagedType.LPTStr)]
+            public string lpClass;
+            public IntPtr hkeyClass;
+            public uint dwHotKey;
+            public IntPtr hIcon;
+            public IntPtr hProcess;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Auto)]
+        private static extern bool ShellExecuteEx(ref SHELLEXECUTEINFO lpExecInfo);
+
+        private const int SW_SHOW = 5;
+        private const uint SEE_MASK_INVOKEIDLIST = 12;
+
+        public static void ShowFileProperties(PocketItem item)
+        {
+            if (item == null || string.IsNullOrEmpty(item.EffectivePath))
+            {
+                return;
+            }
+
+            SHELLEXECUTEINFO info = new SHELLEXECUTEINFO();
+            info.cbSize = Marshal.SizeOf(info);
+            info.lpVerb = "properties";
+            info.lpFile = item.EffectivePath;
+            info.nShow = SW_SHOW;
+            info.fMask = SEE_MASK_INVOKEIDLIST;
+            ShellExecuteEx(ref info);
         }
 
         private static string GetUniqueDestinationPath(string directory, string fileName, bool isDirectory)
