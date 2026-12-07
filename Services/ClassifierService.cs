@@ -256,14 +256,22 @@ namespace DesktopPocket.Services
                    ext == ".mkv" || ext == ".avi" || ext == ".mov";
         }
 
-        public static string ResolveShortcutTarget(string lnkPath)
+        public class ShortcutInfo
         {
+            public string TargetPath { get; set; }
+            public string Arguments { get; set; }
+            public string WorkingDirectory { get; set; }
+        }
+
+        public static ShortcutInfo ResolveShortcutInfo(string lnkPath)
+        {
+            ShortcutInfo info = new ShortcutInfo();
             try
             {
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
                 if (shellType == null)
                 {
-                    return string.Empty;
+                    return info;
                 }
 
                 object shell = Activator.CreateInstance(shellType);
@@ -276,22 +284,29 @@ namespace DesktopPocket.Services
 
                 if (shortcut == null)
                 {
-                    return string.Empty;
+                    return info;
                 }
 
-                object target = shortcut.GetType().InvokeMember(
-                    "TargetPath",
-                    BindingFlags.GetProperty,
-                    null,
-                    shortcut,
-                    null);
+                Type scType = shortcut.GetType();
+                object target = scType.InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null);
+                object args = scType.InvokeMember("Arguments", BindingFlags.GetProperty, null, shortcut, null);
+                object workDir = scType.InvokeMember("WorkingDirectory", BindingFlags.GetProperty, null, shortcut, null);
 
-                return target != null ? target.ToString() : string.Empty;
+                info.TargetPath = target != null ? target.ToString() : string.Empty;
+                info.Arguments = args != null ? args.ToString() : string.Empty;
+                info.WorkingDirectory = workDir != null ? workDir.ToString() : string.Empty;
+                return info;
             }
             catch
             {
-                return string.Empty;
+                return info;
             }
+        }
+
+        public static string ResolveShortcutTarget(string lnkPath)
+        {
+            ShortcutInfo info = ResolveShortcutInfo(lnkPath);
+            return info.TargetPath ?? string.Empty;
         }
     }
 }

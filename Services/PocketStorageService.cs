@@ -793,26 +793,15 @@ namespace DesktopPocket.Services
 
         public static void LaunchItem(PocketItem item)
         {
-            if (item == null)
-            {
-                return;
-            }
-
-            string path = item.EffectivePath;
-            if (string.IsNullOrEmpty(path))
-            {
-                return;
-            }
-
-            ProcessStartInfo psi = new ProcessStartInfo
-            {
-                FileName = path,
-                UseShellExecute = true
-            };
-            Process.Start(psi);
+            LaunchItemInternal(item, false);
         }
 
         public static void LaunchItemAsAdmin(PocketItem item)
+        {
+            LaunchItemInternal(item, true);
+        }
+
+        private static void LaunchItemInternal(PocketItem item, bool asAdmin)
         {
             if (item == null)
             {
@@ -825,23 +814,52 @@ namespace DesktopPocket.Services
                 return;
             }
 
-            string targetPath = path;
             if (string.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase))
             {
-                string resolved = ClassifierService.ResolveShortcutTarget(path);
-                if (!string.IsNullOrEmpty(resolved) && File.Exists(resolved))
+                ClassifierService.ShortcutInfo info = ClassifierService.ResolveShortcutInfo(path);
+                if (!string.IsNullOrEmpty(info.TargetPath) &&
+                    (File.Exists(info.TargetPath) || Directory.Exists(info.TargetPath)))
                 {
-                    targetPath = resolved;
+                    ProcessStartInfo targetPsi = new ProcessStartInfo
+                    {
+                        FileName = info.TargetPath,
+                        Arguments = info.Arguments ?? string.Empty,
+                        UseShellExecute = true
+                    };
+
+                    if (!string.IsNullOrEmpty(info.WorkingDirectory) && Directory.Exists(info.WorkingDirectory))
+                    {
+                        targetPsi.WorkingDirectory = info.WorkingDirectory;
+                    }
+                    else
+                    {
+                        string parentDir = Path.GetDirectoryName(info.TargetPath);
+                        if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir))
+                        {
+                            targetPsi.WorkingDirectory = parentDir;
+                        }
+                    }
+
+                    if (asAdmin)
+                    {
+                        targetPsi.Verb = "runas";
+                    }
+
+                    Process.Start(targetPsi);
+                    return;
                 }
             }
 
-            ProcessStartInfo psi = new ProcessStartInfo
+            ProcessStartInfo fallbackPsi = new ProcessStartInfo
             {
-                FileName = targetPath,
-                Verb = "runas",
+                FileName = path,
                 UseShellExecute = true
             };
-            Process.Start(psi);
+            if (asAdmin)
+            {
+                fallbackPsi.Verb = "runas";
+            }
+            Process.Start(fallbackPsi);
         }
 
         public static string GetCopyablePath(PocketItem item)
