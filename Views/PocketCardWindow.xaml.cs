@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using DesktopPocket.Models;
 using DesktopPocket.Services;
@@ -28,6 +29,9 @@ namespace DesktopPocket.Views
             set { SetValue(GridRowsProperty, value); }
         }
 
+        private const int WM_DPICHANGED = 0x02E0;
+        private HwndSource _hwndSource;
+
         private readonly PocketGroup _group;
         private Point _mouseDownPos;
         private bool _isMouseDown;
@@ -47,11 +51,94 @@ namespace DesktopPocket.Views
         {
             InitializeComponent();
             _group = group;
-            Left = group.X;
-            Top = group.Y;
             Width = group.Width >= 124 ? group.Width : 160;
             Height = group.Height >= 148 ? group.Height : 188;
+            SourceInitialized += Window_SourceInitialized;
+            if (_group.HasRelativePos)
+            {
+                ApplyResponsivePosition();
+            }
+            else
+            {
+                Left = group.X;
+                Top = group.Y;
+                ApplyResponsivePosition();
+                UpdateRelativePositionFromCurrent();
+            }
             RefreshView();
+        }
+
+        private void Window_SourceInitialized(object sender, EventArgs e)
+        {
+            _hwndSource = HwndSource.FromVisual(this) as HwndSource;
+            if (_hwndSource != null)
+            {
+                _hwndSource.AddHook(WndProc);
+            }
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            if (_hwndSource != null)
+            {
+                _hwndSource.RemoveHook(WndProc);
+                _hwndSource = null;
+            }
+            base.OnClosed(e);
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_DPICHANGED)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    ApplyResponsivePosition();
+                    App.CurrentApp.SaveState();
+                }));
+            }
+            return IntPtr.Zero;
+        }
+
+        public void UpdateRelativePositionFromCurrent()
+        {
+            Rect work = SystemParameters.WorkArea;
+            double availW = Math.Max(1.0, work.Width - Width);
+            double availH = Math.Max(1.0, work.Height - Height);
+            _group.RelativeX = Math.Max(0.0, Math.Min(1.0, (Left - work.Left) / availW));
+            _group.RelativeY = Math.Max(0.0, Math.Min(1.0, (Top - work.Top) / availH));
+            _group.HasRelativePos = true;
+            _group.X = Left;
+            _group.Y = Top;
+        }
+
+        public void ApplyResponsivePosition()
+        {
+            Rect work = SystemParameters.WorkArea;
+            double availW = Math.Max(0.0, work.Width - Width);
+            double availH = Math.Max(0.0, work.Height - Height);
+
+            double targetX = _group.HasRelativePos ? (work.Left + _group.RelativeX * availW) : _group.X;
+            double targetY = _group.HasRelativePos ? (work.Top + _group.RelativeY * availH) : _group.Y;
+
+            double maxLeft = Math.Max(work.Left, work.Right - Width);
+            double maxTop = Math.Max(work.Top, work.Bottom - Height);
+
+            Left = Math.Max(work.Left, Math.Min(maxLeft, targetX));
+            Top = Math.Max(work.Top, Math.Min(maxTop, targetY));
+            _group.X = Left;
+            _group.Y = Top;
+        }
+
+        public void MoveToPositionAndUpdateRelative(double x, double y)
+        {
+            Rect work = SystemParameters.WorkArea;
+            double maxLeft = Math.Max(work.Left, work.Right - Width);
+            double maxTop = Math.Max(work.Top, work.Bottom - Height);
+
+            Left = Math.Max(work.Left, Math.Min(maxLeft, x));
+            Top = Math.Max(work.Top, Math.Min(maxTop, y));
+            UpdateRelativePositionFromCurrent();
         }
 
         private void UpdateGridCapacity()
@@ -161,8 +248,7 @@ namespace DesktopPocket.Views
                 {
                 }
                 _isMouseDown = false;
-                _group.X = Left;
-                _group.Y = Top;
+                MoveToPositionAndUpdateRelative(Left, Top);
                 App.CurrentApp.SaveState();
             }
         }
@@ -175,6 +261,7 @@ namespace DesktopPocket.Views
                 Mouse.Capture(null);
                 _group.Width = Width;
                 _group.Height = Height;
+                MoveToPositionAndUpdateRelative(Left, Top);
                 RefreshView();
                 App.CurrentApp.SaveState();
                 e.Handled = true;
@@ -201,6 +288,7 @@ namespace DesktopPocket.Views
             Height = height;
             _group.Width = width;
             _group.Height = height;
+            MoveToPositionAndUpdateRelative(Left, Top);
             RefreshView();
             App.CurrentApp.SaveState();
         }

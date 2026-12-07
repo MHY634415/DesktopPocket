@@ -10,6 +10,7 @@ using System.Windows.Media.Imaging;
 using DesktopPocket.Models;
 using DesktopPocket.Services;
 using DesktopPocket.Views;
+using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
 namespace DesktopPocket
@@ -73,6 +74,7 @@ namespace DesktopPocket
             }
 
             RegisterWakeListener();
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
             Groups = PocketStorageService.LoadGroups();
             InitTrayIcon();
@@ -115,6 +117,7 @@ namespace DesktopPocket
 
         private void CleanupBeforeExit()
         {
+            try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
             if (_wakeWaitHandle != null)
             {
                 try { _wakeWaitHandle.Unregister(null); } catch { }
@@ -205,6 +208,7 @@ namespace DesktopPocket
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("显示全部收纳盒", null, delegate { SetCardsVisible(true); });
             menu.Items.Add("隐藏全部收纳盒", null, delegate { SetCardsVisible(false); });
+            menu.Items.Add("归位所有收纳盒到当前屏幕", null, delegate { ResetAllCardPositionsToCurrentScreen(); });
             menu.Items.Add(new Forms.ToolStripSeparator());
 
             _autoStartMenuItem = new Forms.ToolStripMenuItem("开机自启动");
@@ -389,6 +393,57 @@ namespace DesktopPocket
                     card.Hide();
                 }
             }
+        }
+
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                foreach (PocketCardWindow card in _cardWindows.Values)
+                {
+                    card.ApplyResponsivePosition();
+                }
+                SaveState();
+            }));
+        }
+
+        public void ResetAllCardPositionsToCurrentScreen()
+        {
+            SetCardsVisible(true);
+            Rect workArea = SystemParameters.WorkArea;
+            double cursorX = workArea.Left + 32;
+            double cursorY = workArea.Top + 32;
+            double rowMaxHeight = 0;
+
+            foreach (PocketGroup g in Groups)
+            {
+                PocketCardWindow card;
+                if (!_cardWindows.TryGetValue(g.Id, out card))
+                {
+                    continue;
+                }
+
+                if (cursorX + card.Width > workArea.Right - 16)
+                {
+                    cursorX = workArea.Left + 32;
+                    cursorY += rowMaxHeight + 16;
+                    rowMaxHeight = 0;
+                }
+
+                if (cursorY + card.Height > workArea.Bottom - 16)
+                {
+                    cursorY = workArea.Top + 32;
+                }
+
+                card.MoveToPositionAndUpdateRelative(cursorX, cursorY);
+                cursorX += card.Width + 16;
+                if (card.Height > rowMaxHeight)
+                {
+                    rowMaxHeight = card.Height;
+                }
+            }
+
+            SaveState();
         }
 
         public void ShowExpandedForGroup(PocketCardWindow card)

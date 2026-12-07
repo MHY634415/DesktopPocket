@@ -9,6 +9,9 @@ namespace DesktopPocket.Models
         public string Name { get; set; }
         public double X { get; set; }
         public double Y { get; set; }
+        public bool HasRelativePos { get; set; }
+        public double RelativeX { get; set; }
+        public double RelativeY { get; set; }
         public double Width { get; set; }
         public double Height { get; set; }
         public bool IsLocked { get; set; }
