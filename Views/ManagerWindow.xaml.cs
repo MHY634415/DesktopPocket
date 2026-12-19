@@ -25,6 +25,7 @@ namespace DesktopPocket.Views
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             InitThemeSelector();
+            SyncAutoAbsorbCheckBox();
             SyncAutoStartCheckBox();
             RefreshCategoryOptions();
             RefreshScan();
@@ -212,9 +213,17 @@ namespace DesktopPocket.Views
                 }
 
                 string category = string.IsNullOrWhiteSpace(c.SuggestedCategory) ? "其他文件" : c.SuggestedCategory.Trim();
-                PocketGroup group = App.CurrentApp.GetOrCreateGroup(category);
                 try
                 {
+                    PocketGroup mergedGroup;
+                    if (PocketStorageService.AbsorbDuplicateShortcut(c.FullPath, App.CurrentApp.Groups, out mergedGroup))
+                    {
+                        App.CurrentApp.RefreshCardForGroup(mergedGroup);
+                        moved++;
+                        continue;
+                    }
+
+                    PocketGroup group = App.CurrentApp.GetOrCreateGroup(category);
                     PocketItem added = PocketStorageService.AddPathToGroup(c.FullPath, group);
                     if (added != null)
                     {
@@ -321,6 +330,22 @@ namespace DesktopPocket.Views
                     "还原完成",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
+            }
+        }
+
+        public void SyncAutoAbsorbCheckBox()
+        {
+            AutoAbsorbCheckBox.IsChecked = PocketStorageService.LoadAutoAbsorbDuplicates();
+        }
+
+        private void AutoAbsorbCheckBox_Click(object sender, RoutedEventArgs e)
+        {
+            bool enabled = AutoAbsorbCheckBox.IsChecked == true;
+            PocketStorageService.SaveAutoAbsorbDuplicates(enabled);
+            App.CurrentApp.SyncAutoAbsorbUI();
+            if (enabled)
+            {
+                App.CurrentApp.RunDuplicateSweep(true);
             }
         }
 

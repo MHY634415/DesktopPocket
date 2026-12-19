@@ -430,6 +430,7 @@ namespace DesktopPocket.Views
             {
                 try
                 {
+                    PocketStorageService.SuppressAutoAbsorbUntilUtc = DateTime.UtcNow.AddSeconds(3);
                     bool moved = PocketStorageService.RestoreItemToDesktop(item);
                     if (!moved)
                     {

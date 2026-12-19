@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using DesktopPocket.Models;
 using Microsoft.Win32;
@@ -31,6 +32,7 @@ namespace DesktopPocket.Services
     public class UiPreferences
     {
         public string ThemeMode { get; set; }
+        public bool? AutoAbsorbDuplicates { get; set; }
     }
 
     public class InstallPreferences
@@ -256,34 +258,279 @@ namespace DesktopPocket.Services
             SaveUpdatePreferences(prefs);
         }
 
-        public static string LoadThemeMode()
+        public static DateTime SuppressAutoAbsorbUntilUtc = DateTime.MinValue;
+
+        private static UiPreferences LoadUiPreferences()
         {
             try
             {
                 if (!File.Exists(UiPrefsFilePath))
                 {
-                    return "System";
+                    return new UiPreferences();
                 }
                 string json = File.ReadAllText(UiPrefsFilePath, Encoding.UTF8);
                 JavaScriptSerializer serializer = new JavaScriptSerializer();
-                UiPreferences prefs = serializer.Deserialize<UiPreferences>(json);
-                if (prefs != null && !string.IsNullOrEmpty(prefs.ThemeMode))
-                {
-                    return prefs.ThemeMode;
-                }
+                return serializer.Deserialize<UiPreferences>(json) ?? new UiPreferences();
             }
             catch
             {
+                return new UiPreferences();
+            }
+        }
+
+        private static void SaveUiPreferences(UiPreferences prefs)
+        {
+            EnsureDirectories();
+            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            File.WriteAllText(UiPrefsFilePath, serializer.Serialize(prefs ?? new UiPreferences()), Encoding.UTF8);
+        }
+
+        public static string LoadThemeMode()
+        {
+            UiPreferences prefs = LoadUiPreferences();
+            if (!string.IsNullOrEmpty(prefs.ThemeMode))
+            {
+                return prefs.ThemeMode;
             }
             return "System";
         }
 
         public static void SaveThemeMode(string themeMode)
         {
-            EnsureDirectories();
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            UiPreferences prefs = new UiPreferences { ThemeMode = string.IsNullOrEmpty(themeMode) ? "System" : themeMode };
-            File.WriteAllText(UiPrefsFilePath, serializer.Serialize(prefs), Encoding.UTF8);
+            UiPreferences prefs = LoadUiPreferences();
+            prefs.ThemeMode = string.IsNullOrEmpty(themeMode) ? "System" : themeMode;
+            SaveUiPreferences(prefs);
+        }
+
+        public static bool LoadAutoAbsorbDuplicates()
+        {
+            UiPreferences prefs = LoadUiPreferences();
+            if (prefs.AutoAbsorbDuplicates.HasValue)
+            {
+                return prefs.AutoAbsorbDuplicates.Value;
+            }
+            return true;
+        }
+
+        public static void SaveAutoAbsorbDuplicates(bool enabled)
+        {
+            UiPreferences prefs = LoadUiPreferences();
+            prefs.AutoAbsorbDuplicates = enabled;
+            SaveUiPreferences(prefs);
+        }
+
+        public static string NormalizeShortcutBaseName(string rawName)
+        {
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                return string.Empty;
+            }
+
+            string name = rawName.Trim();
+            string ext = Path.GetExtension(name);
+            if (string.Equals(ext, ".lnk", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ext, ".url", StringComparison.OrdinalIgnoreCase))
+            {
+                name = Path.GetFileNameWithoutExtension(name);
+            }
+
+            while (true)
+            {
+                string updated = Regex.Replace(name, @"\s*(\(\d+\)|\（\d+\）|-\s*副本|-\s*Shortcut)$", string.Empty, RegexOptions.IgnoreCase).Trim();
+                if (string.Equals(updated, name, StringComparison.Ordinal))
+                {
+                    break;
+                }
+                name = updated;
+            }
+            return name;
+        }
+
+        public static PocketItem FindMatchingManagedShortcut(string desktopFilePath, List<PocketGroup> groups, out PocketGroup matchedGroup)
+        {
+            matchedGroup = null;
+            if (string.IsNullOrEmpty(desktopFilePath) || groups == null || !File.Exists(desktopFilePath))
+            {
+                return null;
+            }
+
+            string fileName = Path.GetFileName(desktopFilePath);
+            if (string.IsNullOrEmpty(fileName) || fileName.StartsWith("DesktopPocket", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            string ext = (Path.GetExtension(desktopFilePath) ?? string.Empty).ToLowerInvariant();
+            if (ext != ".lnk" && ext != ".url")
+            {
+                return null;
+            }
+
+            string newBaseName = NormalizeShortcutBaseName(fileName);
+            string newTarget = ext == ".lnk" ? ClassifierService.ResolveShortcutTarget(desktopFilePath) : string.Empty;
+
+            foreach (PocketGroup group in groups)
+            {
+                if (group == null || group.Items == null)
+                {
+                    continue;
+                }
+
+                foreach (PocketItem item in group.Items)
+                {
+                    if (item == null || string.IsNullOrEmpty(item.EffectivePath))
+                    {
+                        continue;
+                    }
+
+                    string itemExt = (Path.GetExtension(item.EffectivePath) ?? string.Empty).ToLowerInvariant();
+                    if (itemExt != ".lnk" && itemExt != ".url")
+                    {
+                        continue;
+                    }
+
+                    // 规则 1：真实目标程序路径一致
+                    if (ext == ".lnk" && itemExt == ".lnk" && !string.IsNullOrEmpty(newTarget))
+                    {
+                        string existingTarget = ClassifierService.ResolveShortcutTarget(item.EffectivePath);
+                        if (!string.IsNullOrEmpty(existingTarget) &&
+                            string.Equals(newTarget, existingTarget, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchedGroup = group;
+                            return item;
+                        }
+                    }
+
+                    // 规则 2：去除 (2)/(3)/副本 后的基础名称一致
+                    if (!string.IsNullOrEmpty(newBaseName))
+                    {
+                        string displayBase = NormalizeShortcutBaseName(item.DisplayName);
+                        string origBase = NormalizeShortcutBaseName(Path.GetFileName(item.OriginalPath ?? string.Empty));
+                        if ((!string.IsNullOrEmpty(displayBase) && string.Equals(newBaseName, displayBase, StringComparison.OrdinalIgnoreCase)) ||
+                            (!string.IsNullOrEmpty(origBase) && string.Equals(newBaseName, origBase, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            matchedGroup = group;
+                            return item;
+                        }
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        public static bool AbsorbDuplicateShortcut(string desktopFilePath, List<PocketGroup> groups, out PocketGroup affectedGroup)
+        {
+            affectedGroup = null;
+            if (DateTime.UtcNow < SuppressAutoAbsorbUntilUtc)
+            {
+                return false;
+            }
+            if (string.IsNullOrEmpty(desktopFilePath) || !File.Exists(desktopFilePath))
+            {
+                return false;
+            }
+
+            PocketGroup matchedGroup;
+            PocketItem existingItem = FindMatchingManagedShortcut(desktopFilePath, groups, out matchedGroup);
+            if (existingItem == null || matchedGroup == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                EnsureDirectories();
+                if (string.IsNullOrEmpty(existingItem.StoredPath))
+                {
+                    existingItem.StoredPath = GetUniqueDestinationPath(VaultDir, Path.GetFileName(desktopFilePath), false);
+                }
+
+                if (string.Equals(desktopFilePath, existingItem.StoredPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                // 先验证能否删除桌面重复项（公共桌面可能无权限）
+                if (File.Exists(existingItem.StoredPath))
+                {
+                    ClearReadOnlyAttributes(existingItem.StoredPath, false);
+                }
+
+                File.Copy(desktopFilePath, existingItem.StoredPath, true);
+                ClearReadOnlyAttributes(desktopFilePath, false);
+                File.Delete(desktopFilePath);
+
+                IconExtractor.ClearCacheForPath(existingItem.StoredPath);
+                existingItem.Icon = IconExtractor.GetIcon(existingItem.StoredPath);
+                affectedGroup = matchedGroup;
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static int SweepDesktopDuplicates(List<PocketGroup> groups, out List<PocketGroup> affectedGroups)
+        {
+            affectedGroups = new List<PocketGroup>();
+            if (groups == null || groups.Count == 0)
+            {
+                return 0;
+            }
+
+            HashSet<string> affectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int absorbedCount = 0;
+
+            string[] desktopDirs = new string[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+            };
+
+            foreach (string dir in desktopDirs)
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                {
+                    continue;
+                }
+
+                string[] files;
+                try
+                {
+                    files = Directory.GetFiles(dir);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (string file in files)
+                {
+                    string ext = (Path.GetExtension(file) ?? string.Empty).ToLowerInvariant();
+                    if (ext != ".lnk" && ext != ".url")
+                    {
+                        continue;
+                    }
+
+                    PocketGroup affected;
+                    if (AbsorbDuplicateShortcut(file, groups, out affected))
+                    {
+                        absorbedCount++;
+                        if (affected != null && affectedIds.Add(affected.Id))
+                        {
+                            affectedGroups.Add(affected);
+                        }
+                    }
+                }
+            }
+
+            return absorbedCount;
         }
 
         public static List<string> LoadCustomCategories()
@@ -442,6 +689,7 @@ namespace DesktopPocket.Services
 
         public static bool RestoreItemToDesktop(PocketItem item)
         {
+            SuppressAutoAbsorbUntilUtc = DateTime.UtcNow.AddSeconds(3);
             if (item == null || string.IsNullOrEmpty(item.StoredPath))
             {
                 return false;
@@ -758,6 +1006,7 @@ namespace DesktopPocket.Services
 
         public static int RestoreAllToDesktop(List<PocketGroup> groups)
         {
+            SuppressAutoAbsorbUntilUtc = DateTime.UtcNow.AddSeconds(3);
             int count = 0;
             if (groups == null)
             {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows;
@@ -32,6 +33,8 @@ namespace DesktopPocket
         private UpdateWindow _updateWindow;
         private Forms.NotifyIcon _trayIcon;
         private Forms.ToolStripMenuItem _autoStartMenuItem;
+        private Forms.ToolStripMenuItem _autoAbsorbMenuItem;
+        private readonly List<FileSystemWatcher> _desktopWatchers = new List<FileSystemWatcher>();
         private bool _cardsVisible = true;
 
         private Mutex _singleInstanceMutex;
@@ -79,10 +82,23 @@ namespace DesktopPocket
             Groups = PocketStorageService.LoadGroups();
             InitTrayIcon();
             SyncCardsAndSave();
+            InitDesktopWatchers();
 
             if (Groups.Count == 0)
             {
                 ShowManagerWindow();
+            }
+
+            if (PocketStorageService.LoadAutoAbsorbDuplicates())
+            {
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    Thread.Sleep(1000);
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        RunDuplicateSweep(true);
+                    }));
+                });
             }
 
             Dispatcher.BeginInvoke(new Action(delegate
@@ -118,6 +134,7 @@ namespace DesktopPocket
         private void CleanupBeforeExit()
         {
             try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
+            DisposeDesktopWatchers();
             if (_wakeWaitHandle != null)
             {
                 try { _wakeWaitHandle.Unregister(null); } catch { }
@@ -211,6 +228,23 @@ namespace DesktopPocket
             menu.Items.Add("归位所有收纳盒到当前屏幕", null, delegate { ResetAllCardPositionsToCurrentScreen(); });
             menu.Items.Add(new Forms.ToolStripSeparator());
 
+            _autoAbsorbMenuItem = new Forms.ToolStripMenuItem("自动吸收桌面重复图标");
+            _autoAbsorbMenuItem.Checked = PocketStorageService.LoadAutoAbsorbDuplicates();
+            _autoAbsorbMenuItem.Click += delegate
+            {
+                bool target = !PocketStorageService.LoadAutoAbsorbDuplicates();
+                PocketStorageService.SaveAutoAbsorbDuplicates(target);
+                SyncAutoAbsorbUI();
+                if (target)
+                {
+                    RunDuplicateSweep(true);
+                }
+            };
+            menu.Items.Add(_autoAbsorbMenuItem);
+
+            menu.Items.Add("立即清理桌面重复图标", null, delegate { RunDuplicateSweep(false); });
+            menu.Items.Add(new Forms.ToolStripSeparator());
+
             _autoStartMenuItem = new Forms.ToolStripMenuItem("开机自启动");
             _autoStartMenuItem.Checked = PocketStorageService.IsAutoStartEnabled();
             _autoStartMenuItem.Click += delegate
@@ -256,6 +290,168 @@ namespace DesktopPocket
             if (_managerWindow != null && _managerWindow.IsLoaded)
             {
                 _managerWindow.SyncAutoStartCheckBox();
+            }
+        }
+
+        public void SyncAutoAbsorbUI()
+        {
+            bool enabled = PocketStorageService.LoadAutoAbsorbDuplicates();
+            if (_autoAbsorbMenuItem != null)
+            {
+                _autoAbsorbMenuItem.Checked = enabled;
+            }
+            if (_managerWindow != null && _managerWindow.IsLoaded)
+            {
+                _managerWindow.SyncAutoAbsorbCheckBox();
+            }
+        }
+
+        private void InitDesktopWatchers()
+        {
+            DisposeDesktopWatchers();
+            string[] dirs = new string[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+            };
+
+            foreach (string dir in dirs)
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    FileSystemWatcher watcher = new FileSystemWatcher(dir);
+                    watcher.Filter = "*.*";
+                    watcher.IncludeSubdirectories = false;
+                    watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite;
+                    watcher.Created += OnDesktopFileChanged;
+                    watcher.Renamed += OnDesktopFileRenamed;
+                    watcher.EnableRaisingEvents = true;
+                    _desktopWatchers.Add(watcher);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private void DisposeDesktopWatchers()
+        {
+            foreach (FileSystemWatcher watcher in _desktopWatchers)
+            {
+                try
+                {
+                    watcher.EnableRaisingEvents = false;
+                    watcher.Created -= OnDesktopFileChanged;
+                    watcher.Renamed -= OnDesktopFileRenamed;
+                    watcher.Dispose();
+                }
+                catch
+                {
+                }
+            }
+            _desktopWatchers.Clear();
+        }
+
+        private void OnDesktopFileChanged(object sender, FileSystemEventArgs e)
+        {
+            ScheduleAbsorbCheck(e.FullPath);
+        }
+
+        private void OnDesktopFileRenamed(object sender, RenamedEventArgs e)
+        {
+            ScheduleAbsorbCheck(e.FullPath);
+        }
+
+        private void ScheduleAbsorbCheck(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                return;
+            }
+            string ext = (Path.GetExtension(fullPath) ?? string.Empty).ToLowerInvariant();
+            if (ext != ".lnk" && ext != ".url")
+            {
+                return;
+            }
+            if (!PocketStorageService.LoadAutoAbsorbDuplicates() ||
+                DateTime.UtcNow < PocketStorageService.SuppressAutoAbsorbUntilUtc)
+            {
+                return;
+            }
+
+            string capturedPath = fullPath;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Thread.Sleep(1500);
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (!PocketStorageService.LoadAutoAbsorbDuplicates() ||
+                        DateTime.UtcNow < PocketStorageService.SuppressAutoAbsorbUntilUtc)
+                    {
+                        return;
+                    }
+                    PocketGroup affected;
+                    if (PocketStorageService.AbsorbDuplicateShortcut(capturedPath, Groups, out affected))
+                    {
+                        RefreshCardForGroup(affected);
+                        if (_expandedWindow != null && _expandedWindow.IsLoaded)
+                        {
+                            _expandedWindow.RefreshItems();
+                        }
+                        if (_managerWindow != null && _managerWindow.IsLoaded)
+                        {
+                            _managerWindow.RefreshScan();
+                        }
+                        SaveState();
+                    }
+                }));
+            });
+        }
+
+        public void RunDuplicateSweep(bool silent)
+        {
+            List<PocketGroup> affectedGroups;
+            int count = PocketStorageService.SweepDesktopDuplicates(Groups, out affectedGroups);
+            if (count > 0)
+            {
+                foreach (PocketGroup g in affectedGroups)
+                {
+                    RefreshCardForGroup(g);
+                }
+                if (_expandedWindow != null && _expandedWindow.IsLoaded)
+                {
+                    _expandedWindow.RefreshItems();
+                }
+                if (_managerWindow != null && _managerWindow.IsLoaded)
+                {
+                    _managerWindow.RefreshScan();
+                }
+                SaveState();
+            }
+
+            if (!silent)
+            {
+                if (count > 0)
+                {
+                    MessageBox.Show(
+                        string.Format("已自动吸收并清理 {0} 个桌面重复快捷方式（已同步更新至对应收纳盒）。", count),
+                        "清理完成",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+                else
+                {
+                    MessageBox.Show(
+                        "未检测到与收纳盒重复的桌面快捷方式。",
+                        "检查完成",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
             }
         }
 
@@ -573,7 +769,11 @@ namespace DesktopPocket
                 return;
             }
 
-            foreach (PocketItem item in group.Items)
+            PocketStorageService.SuppressAutoAbsorbUntilUtc = DateTime.UtcNow.AddSeconds(3);
+            List<PocketItem> itemsToRestore = new List<PocketItem>(group.Items);
+            Groups.Remove(group);
+
+            foreach (PocketItem item in itemsToRestore)
             {
                 try
                 {
@@ -584,7 +784,6 @@ namespace DesktopPocket
                 }
             }
 
-            Groups.Remove(group);
             SyncCardsAndSave();
             if (_managerWindow != null && _managerWindow.IsLoaded)
             {
@@ -594,6 +793,7 @@ namespace DesktopPocket
 
         public int RestoreAllToDesktop()
         {
+            PocketStorageService.SuppressAutoAbsorbUntilUtc = DateTime.UtcNow.AddSeconds(3);
             if (_expandedWindow != null)
             {
                 try { _expandedWindow.Close(); } catch { }

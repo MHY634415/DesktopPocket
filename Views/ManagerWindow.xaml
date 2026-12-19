@@ -107,6 +107,15 @@
                     <ComboBoxItem Content="深色" Tag="Dark" />
                 </ComboBox>
 
+                <CheckBox x:Name="AutoAbsorbCheckBox"
+                          Content="自动去重"
+                          ToolTip="软件更新在桌面重新生成已有快捷方式时，自动同步更新到收纳盒并清理桌面重复图标"
+                          Foreground="{DynamicResource TitleTextBrush}"
+                          FontSize="12.5"
+                          VerticalAlignment="Center"
+                          Margin="0,0,12,0"
+                          Click="AutoAbsorbCheckBox_Click" />
+
                 <CheckBox x:Name="AutoStartCheckBox"
                           Content="开机自启动"
                           Foreground="{DynamicResource TitleTextBrush}"
