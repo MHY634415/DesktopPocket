@@ -48,6 +48,19 @@ namespace DesktopPocket.Services
         public UpdateManifest Manifest { get; set; }
     }
 
+    public class DuplicateSweepResult
+    {
+        public int AbsorbedCount { get; set; }
+        public List<PocketGroup> AffectedGroups { get; set; }
+        public List<string> PermissionDeniedPaths { get; set; }
+
+        public DuplicateSweepResult()
+        {
+            AffectedGroups = new List<PocketGroup>();
+            PermissionDeniedPaths = new List<string>();
+        }
+    }
+
     public static class PocketStorageService
     {
         private static readonly string AppDataDir = Path.Combine(
@@ -421,7 +434,14 @@ namespace DesktopPocket.Services
 
         public static bool AbsorbDuplicateShortcut(string desktopFilePath, List<PocketGroup> groups, out PocketGroup affectedGroup)
         {
+            bool permissionDenied;
+            return AbsorbDuplicateShortcut(desktopFilePath, groups, out affectedGroup, out permissionDenied);
+        }
+
+        public static bool AbsorbDuplicateShortcut(string desktopFilePath, List<PocketGroup> groups, out PocketGroup affectedGroup, out bool permissionDenied)
+        {
             affectedGroup = null;
+            permissionDenied = false;
             if (DateTime.UtcNow < SuppressAutoAbsorbUntilUtc)
             {
                 return false;
@@ -451,7 +471,6 @@ namespace DesktopPocket.Services
                     return false;
                 }
 
-                // 先验证能否删除桌面重复项（公共桌面可能无权限）
                 if (File.Exists(existingItem.StoredPath))
                 {
                     ClearReadOnlyAttributes(existingItem.StoredPath, false);
@@ -468,6 +487,7 @@ namespace DesktopPocket.Services
             }
             catch (UnauthorizedAccessException)
             {
+                permissionDenied = true;
                 return false;
             }
             catch
@@ -478,14 +498,20 @@ namespace DesktopPocket.Services
 
         public static int SweepDesktopDuplicates(List<PocketGroup> groups, out List<PocketGroup> affectedGroups)
         {
-            affectedGroups = new List<PocketGroup>();
+            DuplicateSweepResult result = SweepDesktopDuplicatesDetailed(groups);
+            affectedGroups = result.AffectedGroups;
+            return result.AbsorbedCount;
+        }
+
+        public static DuplicateSweepResult SweepDesktopDuplicatesDetailed(List<PocketGroup> groups)
+        {
+            DuplicateSweepResult result = new DuplicateSweepResult();
             if (groups == null || groups.Count == 0)
             {
-                return 0;
+                return result;
             }
 
             HashSet<string> affectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int absorbedCount = 0;
 
             string[] desktopDirs = new string[]
             {
@@ -519,18 +545,23 @@ namespace DesktopPocket.Services
                     }
 
                     PocketGroup affected;
-                    if (AbsorbDuplicateShortcut(file, groups, out affected))
+                    bool permissionDenied;
+                    if (AbsorbDuplicateShortcut(file, groups, out affected, out permissionDenied))
                     {
-                        absorbedCount++;
+                        result.AbsorbedCount++;
                         if (affected != null && affectedIds.Add(affected.Id))
                         {
-                            affectedGroups.Add(affected);
+                            result.AffectedGroups.Add(affected);
                         }
+                    }
+                    else if (permissionDenied)
+                    {
+                        result.PermissionDeniedPaths.Add(file);
                     }
                 }
             }
 
-            return absorbedCount;
+            return result;
         }
 
         public static List<string> LoadCustomCategories()

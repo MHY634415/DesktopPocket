@@ -36,6 +36,7 @@ namespace DesktopPocket
         private Forms.ToolStripMenuItem _autoAbsorbMenuItem;
         private readonly List<FileSystemWatcher> _desktopWatchers = new List<FileSystemWatcher>();
         private bool _cardsVisible = true;
+        private bool _hasShownPermissionBalloon;
 
         private Mutex _singleInstanceMutex;
         private EventWaitHandle _wakeEvent;
@@ -48,10 +49,26 @@ namespace DesktopPocket
             bool createdNew;
             _singleInstanceMutex = new Mutex(true, MutexName, out createdNew);
 
+            bool isElevatedArg = false;
+            bool shouldSweepOnStart = false;
+            if (e.Args != null)
+            {
+                foreach (string arg in e.Args)
+                {
+                    if (string.Equals(arg, "--elevated", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isElevatedArg = true;
+                    }
+                    else if (string.Equals(arg, "--sweep", StringComparison.OrdinalIgnoreCase))
+                    {
+                        shouldSweepOnStart = true;
+                    }
+                }
+            }
+
             if (!createdNew)
             {
-                bool waitAndRetry = e.Args != null && e.Args.Length > 0 && e.Args[0] == "--elevated";
-                if (waitAndRetry)
+                if (isElevatedArg)
                 {
                     if (_singleInstanceMutex.WaitOne(3000))
                     {
@@ -89,7 +106,14 @@ namespace DesktopPocket
                 ShowManagerWindow();
             }
 
-            if (PocketStorageService.LoadAutoAbsorbDuplicates())
+            if (shouldSweepOnStart)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    RunDuplicateSweep(false);
+                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+            else if (PocketStorageService.LoadAutoAbsorbDuplicates())
             {
                 ThreadPool.QueueUserWorkItem(delegate
                 {
@@ -101,10 +125,17 @@ namespace DesktopPocket
                 });
             }
 
-            Dispatcher.BeginInvoke(new Action(delegate
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                CheckUpdates(true);
-            }), System.Windows.Threading.DispatcherPriority.Background);
+                UpdateCheckResult updateResult = PocketStorageService.CheckForUpdates(true);
+                if (updateResult != null && updateResult.HasUpdate && !updateResult.SuppressedByPreference)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        ShowUpdateWindowIfNeeded(updateResult);
+                    }));
+                }
+            });
         }
 
         private void RegisterWakeListener()
@@ -396,7 +427,8 @@ namespace DesktopPocket
                         return;
                     }
                     PocketGroup affected;
-                    if (PocketStorageService.AbsorbDuplicateShortcut(capturedPath, Groups, out affected))
+                    bool permissionDenied;
+                    if (PocketStorageService.AbsorbDuplicateShortcut(capturedPath, Groups, out affected, out permissionDenied))
                     {
                         RefreshCardForGroup(affected);
                         if (_expandedWindow != null && _expandedWindow.IsLoaded)
@@ -409,17 +441,59 @@ namespace DesktopPocket
                         }
                         SaveState();
                     }
+                    else if (permissionDenied && !PocketStorageService.IsRunningAsAdministrator())
+                    {
+                        ShowPermissionBalloonOnce(new List<string> { capturedPath });
+                    }
                 }));
             });
         }
 
+        private string FormatShortcutNames(List<string> paths)
+        {
+            List<string> names = new List<string>();
+            if (paths != null)
+            {
+                int limit = Math.Min(6, paths.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    names.Add(Path.GetFileNameWithoutExtension(paths[i]));
+                }
+                if (paths.Count > limit)
+                {
+                    names.Add(string.Format("等 {0} 个", paths.Count));
+                }
+            }
+            return string.Join("、", names.ToArray());
+        }
+
+        private void ShowPermissionBalloonOnce(List<string> deniedPaths)
+        {
+            if (_hasShownPermissionBalloon || _trayIcon == null || deniedPaths == null || deniedPaths.Count == 0)
+            {
+                return;
+            }
+            _hasShownPermissionBalloon = true;
+            try
+            {
+                string summary = FormatShortcutNames(deniedPaths);
+                _trayIcon.ShowBalloonTip(
+                    5000,
+                    "发现公共桌面重复图标",
+                    string.Format("检测到 {0} 需要管理员权限才能清理。右键托盘点击「立即清理桌面重复图标」即可一键提权清理。", summary),
+                    Forms.ToolTipIcon.Info);
+            }
+            catch
+            {
+            }
+        }
+
         public void RunDuplicateSweep(bool silent)
         {
-            List<PocketGroup> affectedGroups;
-            int count = PocketStorageService.SweepDesktopDuplicates(Groups, out affectedGroups);
-            if (count > 0)
+            DuplicateSweepResult result = PocketStorageService.SweepDesktopDuplicatesDetailed(Groups);
+            if (result.AbsorbedCount > 0)
             {
-                foreach (PocketGroup g in affectedGroups)
+                foreach (PocketGroup g in result.AffectedGroups)
                 {
                     RefreshCardForGroup(g);
                 }
@@ -434,28 +508,62 @@ namespace DesktopPocket
                 SaveState();
             }
 
-            if (!silent)
+            bool hasDenied = result.PermissionDeniedPaths != null && result.PermissionDeniedPaths.Count > 0;
+            if (silent)
             {
-                if (count > 0)
+                if (hasDenied && !PocketStorageService.IsRunningAsAdministrator())
                 {
-                    MessageBox.Show(
-                        string.Format("已自动吸收并清理 {0} 个桌面重复快捷方式（已同步更新至对应收纳盒）。", count),
-                        "清理完成",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Information);
+                    ShowPermissionBalloonOnce(result.PermissionDeniedPaths);
                 }
-                else
+                return;
+            }
+
+            if (hasDenied && !PocketStorageService.IsRunningAsAdministrator())
+            {
+                string names = FormatShortcutNames(result.PermissionDeniedPaths);
+                string prefix = result.AbsorbedCount > 0
+                    ? string.Format("已清理 {0} 个用户桌面重复图标。\n", result.AbsorbedCount)
+                    : string.Empty;
+                MessageBoxResult ask = MessageBox.Show(
+                    string.Format("{0}检测到 {1} 个公共桌面重复快捷方式（{2}），需要管理员权限才能删除。\n\n是否立即以管理员身份重启 DesktopPocket 并自动清理？",
+                        prefix,
+                        result.PermissionDeniedPaths.Count,
+                        names),
+                    "需要管理员权限",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+
+                if (ask == MessageBoxResult.Yes)
                 {
-                    MessageBox.Show(
-                        "未检测到与收纳盒重复的桌面快捷方式。",
-                        "检查完成",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Information);
+                    RestartAsAdministrator("--elevated --sweep");
                 }
+                return;
+            }
+
+            if (result.AbsorbedCount > 0)
+            {
+                MessageBox.Show(
+                    string.Format("已自动吸收并清理 {0} 个桌面重复快捷方式（已同步更新至对应收纳盒）。", result.AbsorbedCount),
+                    "清理完成",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            else
+            {
+                MessageBox.Show(
+                    "未检测到与收纳盒重复的桌面快捷方式。",
+                    "检查完成",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
             }
         }
 
         public void RestartAsAdministrator()
+        {
+            RestartAsAdministrator("--elevated");
+        }
+
+        public void RestartAsAdministrator(string arguments)
         {
             try
             {
@@ -464,7 +572,7 @@ namespace DesktopPocket
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = "--elevated",
+                    Arguments = string.IsNullOrEmpty(arguments) ? "--elevated" : arguments,
                     Verb = "runas",
                     UseShellExecute = true
                 };
@@ -708,6 +816,11 @@ namespace DesktopPocket
                 return;
             }
 
+            ShowUpdateWindowIfNeeded(result);
+        }
+
+        private void ShowUpdateWindowIfNeeded(UpdateCheckResult result)
+        {
             if (_updateWindow == null || !_updateWindow.IsLoaded)
             {
                 _updateWindow = new UpdateWindow(result);
