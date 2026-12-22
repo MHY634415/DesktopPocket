@@ -211,16 +211,6 @@
                             BorderBrush="#A7F3D0"
                             BorderThickness="1"
                             Click="CheckUpdateButton_Click" />
-
-                    <Button x:Name="AdminRestartButton"
-                            Content="以管理员身份运行"
-                            Style="{StaticResource RoundedButtonStyle}"
-                            Margin="6,0,0,0"
-                            Background="#FFFBEB"
-                            Foreground="#B45309"
-                            BorderBrush="#FDE68A"
-                            BorderThickness="1"
-                            Click="AdminRestartButton_Click" />
                 </StackPanel>
             </Grid>
         </Border>

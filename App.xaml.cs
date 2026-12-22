@@ -525,17 +525,47 @@ namespace DesktopPocket
                     ? string.Format("已清理 {0} 个用户桌面重复图标。\n", result.AbsorbedCount)
                     : string.Empty;
                 MessageBoxResult ask = MessageBox.Show(
-                    string.Format("{0}检测到 {1} 个公共桌面重复快捷方式（{2}），需要管理员权限才能删除。\n\n是否立即以管理员身份重启 DesktopPocket 并自动清理？",
+                    string.Format("{0}检测到 {1} 个公共桌面重复快捷方式（{2}），需要一次管理员授权来删除公共桌面上的重复图标（不会重启软件，也不影响桌面拖拽）。\n\n是否立即授权清理？",
                         prefix,
                         result.PermissionDeniedPaths.Count,
                         names),
-                    "需要管理员权限",
+                    "需要管理员授权",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Question);
 
                 if (ask == MessageBoxResult.Yes)
                 {
-                    RestartAsAdministrator("--elevated --sweep");
+                    List<PocketGroup> elevAffected;
+                    int elevCount = PocketStorageService.FinishAbsorbPublicShortcutsElevated(result.PermissionDeniedPaths, Groups, out elevAffected);
+                    if (elevCount > 0)
+                    {
+                        foreach (PocketGroup g in elevAffected)
+                        {
+                            RefreshCardForGroup(g);
+                        }
+                        if (_expandedWindow != null && _expandedWindow.IsLoaded)
+                        {
+                            _expandedWindow.RefreshItems();
+                        }
+                        if (_managerWindow != null && _managerWindow.IsLoaded)
+                        {
+                            _managerWindow.RefreshScan();
+                        }
+                        SaveState();
+                        MessageBox.Show(
+                            string.Format("已清理 {0} 个公共桌面重复快捷方式（已同步更新至对应收纳盒）。", elevCount),
+                            "清理完成",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Information);
+                    }
+                    else
+                    {
+                        MessageBox.Show(
+                            "未完成清理（可能已取消管理员授权）。",
+                            "提示",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Information);
+                    }
                 }
                 return;
             }

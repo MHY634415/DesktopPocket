@@ -21,9 +21,6 @@ namespace DesktopPocket.Views
             Title = string.Format("DesktopPocket {0} - 桌面收纳整理中心", PocketStorageService.GetAppVersionString());
             Icon = App.GetAppWindowIcon();
             CategoryOptions = new ObservableCollection<string>();
-            AdminRestartButton.Visibility = PocketStorageService.IsRunningAsAdministrator()
-                ? Visibility.Collapsed
-                : Visibility.Visible;
             InitThemeSelector();
             SyncAutoAbsorbCheckBox();
             SyncAutoStartCheckBox();
@@ -99,10 +96,6 @@ namespace DesktopPocket.Views
                 CheckUpdateButton.Background = new SolidColorBrush(Color.FromRgb(20, 51, 42));
                 CheckUpdateButton.Foreground = new SolidColorBrush(Color.FromRgb(110, 231, 183));
                 CheckUpdateButton.BorderBrush = new SolidColorBrush(Color.FromRgb(22, 101, 78));
-
-                AdminRestartButton.Background = new SolidColorBrush(Color.FromRgb(66, 46, 17));
-                AdminRestartButton.Foreground = new SolidColorBrush(Color.FromRgb(253, 230, 138));
-                AdminRestartButton.BorderBrush = new SolidColorBrush(Color.FromRgb(120, 83, 24));
             }
             else
             {
@@ -123,10 +116,6 @@ namespace DesktopPocket.Views
                 CheckUpdateButton.Background = new SolidColorBrush(Color.FromRgb(236, 253, 245));
                 CheckUpdateButton.Foreground = new SolidColorBrush(Color.FromRgb(4, 120, 87));
                 CheckUpdateButton.BorderBrush = new SolidColorBrush(Color.FromRgb(167, 243, 208));
-
-                AdminRestartButton.Background = new SolidColorBrush(Color.FromRgb(255, 251, 235));
-                AdminRestartButton.Foreground = new SolidColorBrush(Color.FromRgb(180, 83, 9));
-                AdminRestartButton.BorderBrush = new SolidColorBrush(Color.FromRgb(253, 230, 138));
             }
         }
 
@@ -174,7 +163,7 @@ namespace DesktopPocket.Views
 
         private void UpdateStatus()
         {
-            string adminTag = PocketStorageService.IsRunningAsAdministrator() ? "  |  管理员模式" : string.Empty;
+            string adminTag = PocketStorageService.IsRunningAsAdministrator() ? "  |  管理员模式（系统限制桌面拖放）" : string.Empty;
             StatusText.Text = string.Format(
                 "版本：{0}  |  当前桌面待整理项目：{1} 个  |  桌面收纳盒：{2} 个{3}",
                 PocketStorageService.GetAppVersionString(),
@@ -202,7 +191,7 @@ namespace DesktopPocket.Views
         private void OrganizeButton_Click(object sender, RoutedEventArgs e)
         {
             int moved = 0;
-            bool hasPermissionError = false;
+            List<ScanCandidate> deniedCandidates = new List<ScanCandidate>();
             List<string> errors = new List<string>();
 
             foreach (ScanCandidate c in _candidates)
@@ -216,10 +205,16 @@ namespace DesktopPocket.Views
                 try
                 {
                     PocketGroup mergedGroup;
-                    if (PocketStorageService.AbsorbDuplicateShortcut(c.FullPath, App.CurrentApp.Groups, out mergedGroup))
+                    bool permissionDenied;
+                    if (PocketStorageService.AbsorbDuplicateShortcut(c.FullPath, App.CurrentApp.Groups, out mergedGroup, out permissionDenied))
                     {
                         App.CurrentApp.RefreshCardForGroup(mergedGroup);
                         moved++;
+                        continue;
+                    }
+                    if (permissionDenied)
+                    {
+                        deniedCandidates.Add(c);
                         continue;
                     }
 
@@ -230,10 +225,9 @@ namespace DesktopPocket.Views
                         moved++;
                     }
                 }
-                catch (UnauthorizedAccessException ex)
+                catch (UnauthorizedAccessException)
                 {
-                    hasPermissionError = true;
-                    errors.Add(string.Format("{0}: {1}", c.DisplayName, ex.Message));
+                    deniedCandidates.Add(c);
                 }
                 catch (Exception ex)
                 {
@@ -241,24 +235,92 @@ namespace DesktopPocket.Views
                 }
             }
 
-            App.CurrentApp.SyncCardsAndSave();
-            RefreshCategoryOptions();
-            RefreshScan();
-
-            if (hasPermissionError && !PocketStorageService.IsRunningAsAdministrator())
+            if (deniedCandidates.Count > 0 && !PocketStorageService.IsRunningAsAdministrator())
             {
-                MessageBoxResult askElevate = MessageBox.Show(
-                    string.Format("已收纳 {0} 个项目，但有 {1} 个公共桌面图标需要管理员权限才能移动。\n\n是否立即以管理员身份重启 DesktopPocket 并继续？", moved, errors.Count),
-                    "需要管理员权限",
+                MessageBoxResult askElev = MessageBox.Show(
+                    string.Format("有 {0} 个公共桌面项目需要一次管理员授权来完成移动（不会重启软件，也不影响桌面拖拽）。\n\n是否立即授权收纳？", deniedCandidates.Count),
+                    "需要管理员授权",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Question);
 
-                if (askElevate == MessageBoxResult.Yes)
+                if (askElev == MessageBoxResult.Yes)
                 {
-                    App.CurrentApp.RestartAsAdministrator();
+                    List<string> sourcePathsToDelete = new List<string>();
+                    List<PocketGroup> pendingGroups = new List<PocketGroup>();
+                    List<PocketItem> pendingItems = new List<PocketItem>();
+                    List<string> duplicatePathsToDelete = new List<string>();
+
+                    foreach (ScanCandidate c in deniedCandidates)
+                    {
+                        PocketGroup existingGroup;
+                        PocketItem existingItem = PocketStorageService.FindMatchingManagedShortcut(c.FullPath, App.CurrentApp.Groups, out existingGroup);
+                        if (existingItem != null && existingGroup != null)
+                        {
+                            duplicatePathsToDelete.Add(c.FullPath);
+                            continue;
+                        }
+
+                        try
+                        {
+                            string category = string.IsNullOrWhiteSpace(c.SuggestedCategory) ? "其他文件" : c.SuggestedCategory.Trim();
+                            PocketGroup g = App.CurrentApp.GetOrCreateGroup(category);
+                            PocketItem copied = PocketStorageService.CopyPathToVault(c.FullPath, g);
+                            if (copied != null)
+                            {
+                                sourcePathsToDelete.Add(c.FullPath);
+                                pendingGroups.Add(g);
+                                pendingItems.Add(copied);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            errors.Add(string.Format("{0}: {1}", c.DisplayName, ex.Message));
+                        }
+                    }
+
+                    if (duplicatePathsToDelete.Count > 0)
+                    {
+                        List<PocketGroup> elevAffected;
+                        moved += PocketStorageService.FinishAbsorbPublicShortcutsElevated(duplicatePathsToDelete, App.CurrentApp.Groups, out elevAffected);
+                    }
+
+                    if (sourcePathsToDelete.Count > 0)
+                    {
+                        PocketStorageService.DeletePathsElevated(sourcePathsToDelete);
+                        for (int i = 0; i < sourcePathsToDelete.Count; i++)
+                        {
+                            string src = sourcePathsToDelete[i];
+                            if (!System.IO.File.Exists(src) && !System.IO.Directory.Exists(src))
+                            {
+                                moved++;
+                            }
+                            else
+                            {
+                                pendingGroups[i].Items.Remove(pendingItems[i]);
+                                try
+                                {
+                                    if (System.IO.File.Exists(pendingItems[i].StoredPath))
+                                    {
+                                        System.IO.File.Delete(pendingItems[i].StoredPath);
+                                    }
+                                    else if (System.IO.Directory.Exists(pendingItems[i].StoredPath))
+                                    {
+                                        System.IO.Directory.Delete(pendingItems[i].StoredPath, true);
+                                    }
+                                }
+                                catch
+                                {
+                                }
+                                errors.Add(string.Format("{0}: 未获管理员授权删除原文件", pendingItems[i].DisplayName));
+                            }
+                        }
+                    }
                 }
-                return;
             }
+
+            App.CurrentApp.SyncCardsAndSave();
+            RefreshCategoryOptions();
+            RefreshScan();
 
             if (errors.Count > 0)
             {
@@ -362,11 +424,6 @@ namespace DesktopPocket.Views
                 MessageBox.Show("设置开机自启动失败：" + ex.Message, "DesktopPocket", MessageBoxButton.OK, MessageBoxImage.Warning);
                 SyncAutoStartCheckBox();
             }
-        }
-
-        private void AdminRestartButton_Click(object sender, RoutedEventArgs e)
-        {
-            App.CurrentApp.RestartAsAdministrator();
         }
 
         private void ShortcutButton_Click(object sender, RoutedEventArgs e)

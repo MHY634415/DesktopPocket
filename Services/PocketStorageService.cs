@@ -564,6 +564,178 @@ namespace DesktopPocket.Services
             return result;
         }
 
+        public static bool DeletePathsElevated(List<string> paths)
+        {
+            if (paths == null || paths.Count == 0)
+            {
+                return true;
+            }
+
+            List<string> existing = new List<string>();
+            foreach (string p in paths)
+            {
+                if (!string.IsNullOrEmpty(p) && (File.Exists(p) || Directory.Exists(p)))
+                {
+                    existing.Add(p);
+                }
+            }
+            if (existing.Count == 0)
+            {
+                return true;
+            }
+
+            string tempScript = Path.Combine(Path.GetTempPath(), string.Format("DesktopPocket_ElevDel_{0}.ps1", Guid.NewGuid().ToString("N")));
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+            foreach (string path in existing)
+            {
+                string escaped = path.Replace("'", "''");
+                sb.AppendFormat("if (Test-Path -LiteralPath '{0}') {{\r\n", escaped);
+                sb.AppendFormat("  $it = Get-Item -LiteralPath '{0}' -Force\r\n", escaped);
+                sb.AppendLine("  if ($it) { $it.Attributes = 'Normal' }");
+                sb.AppendFormat("  Remove-Item -LiteralPath '{0}' -Recurse -Force\r\n", escaped);
+                sb.AppendLine("}");
+            }
+            sb.AppendFormat("Remove-Item -LiteralPath '{0}' -Force\r\n", tempScript.Replace("'", "''"));
+
+            File.WriteAllText(tempScript, sb.ToString(), new UTF8Encoding(true));
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = string.Format("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{0}\"", tempScript),
+                    Verb = "runas",
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                Process proc = Process.Start(psi);
+                if (proc != null)
+                {
+                    proc.WaitForExit(15000);
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tempScript)) File.Delete(tempScript); } catch { }
+                return false;
+            }
+
+            foreach (string path in existing)
+            {
+                if (File.Exists(path) || Directory.Exists(path))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public static int FinishAbsorbPublicShortcutsElevated(List<string> deniedPaths, List<PocketGroup> groups, out List<PocketGroup> affectedGroups)
+        {
+            affectedGroups = new List<PocketGroup>();
+            if (deniedPaths == null || deniedPaths.Count == 0 || groups == null)
+            {
+                return 0;
+            }
+
+            List<string> toDelete = new List<string>();
+            List<PocketItem> matchedItems = new List<PocketItem>();
+            List<PocketGroup> matchedGroups = new List<PocketGroup>();
+
+            foreach (string path in deniedPaths)
+            {
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+                PocketGroup g;
+                PocketItem item = FindMatchingManagedShortcut(path, groups, out g);
+                if (item == null || g == null)
+                {
+                    continue;
+                }
+                try
+                {
+                    EnsureDirectories();
+                    if (string.IsNullOrEmpty(item.StoredPath))
+                    {
+                        item.StoredPath = GetUniqueDestinationPath(VaultDir, Path.GetFileName(path), false);
+                    }
+                    if (File.Exists(item.StoredPath))
+                    {
+                        ClearReadOnlyAttributes(item.StoredPath, false);
+                    }
+                    File.Copy(path, item.StoredPath, true);
+                    toDelete.Add(path);
+                    matchedItems.Add(item);
+                    matchedGroups.Add(g);
+                }
+                catch
+                {
+                }
+            }
+
+            if (toDelete.Count == 0)
+            {
+                return 0;
+            }
+
+            DeletePathsElevated(toDelete);
+
+            int cleaned = 0;
+            HashSet<string> affectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < toDelete.Count; i++)
+            {
+                if (!File.Exists(toDelete[i]))
+                {
+                    cleaned++;
+                    IconExtractor.ClearCacheForPath(matchedItems[i].StoredPath);
+                    matchedItems[i].Icon = IconExtractor.GetIcon(matchedItems[i].StoredPath);
+                    if (affectedIds.Add(matchedGroups[i].Id))
+                    {
+                        affectedGroups.Add(matchedGroups[i]);
+                    }
+                }
+            }
+
+            return cleaned;
+        }
+
+        public static PocketItem CopyPathToVault(string sourcePath, PocketGroup targetGroup)
+        {
+            EnsureDirectories();
+            if (string.IsNullOrEmpty(sourcePath) || (!File.Exists(sourcePath) && !Directory.Exists(sourcePath)))
+            {
+                return null;
+            }
+
+            bool isDirectory = Directory.Exists(sourcePath);
+            string destPath = GetUniqueDestinationPath(VaultDir, Path.GetFileName(sourcePath), isDirectory);
+            if (isDirectory)
+            {
+                CopyDirectoryRecursive(sourcePath, destPath);
+            }
+            else
+            {
+                File.Copy(sourcePath, destPath, false);
+            }
+
+            PocketItem item = new PocketItem
+            {
+                DisplayName = isDirectory ? Path.GetFileName(sourcePath) : ClassifierService.GetFriendlyName(sourcePath),
+                OriginalPath = sourcePath,
+                StoredPath = destPath,
+                ItemType = ClassifierService.GetItemType(destPath, isDirectory),
+                IsManaged = true,
+                Icon = IconExtractor.GetIcon(destPath)
+            };
+
+            targetGroup.Items.Add(item);
+            return item;
+        }
+
         public static List<string> LoadCustomCategories()
         {
             EnsureDirectories();
