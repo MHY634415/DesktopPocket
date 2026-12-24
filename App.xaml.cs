@@ -795,9 +795,11 @@ namespace DesktopPocket
             }
 
             _expandedWindow = new PocketExpandedWindow(card);
+            card.NotifyExpandedWindowState(true);
             _expandedWindow.Closed += delegate
             {
                 _expandedWindow = null;
+                card.NotifyExpandedWindowState(false);
             };
             _expandedWindow.Show();
             _expandedWindow.Activate();

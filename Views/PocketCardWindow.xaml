@@ -4,8 +4,8 @@
         Title="PocketCard"
         Width="160"
         Height="188"
-        MinWidth="124"
-        MinHeight="148"
+        MinWidth="12"
+        MinHeight="12"
         MaxWidth="620"
         MaxHeight="620"
         WindowStyle="None"
@@ -14,6 +14,10 @@
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         AllowDrop="True"
+        MouseEnter="Window_MouseEnter"
+        MouseLeave="Window_MouseLeave"
+        ContextMenuOpening="Window_ContextMenuOpening"
+        ContextMenuClosing="Window_ContextMenuClosing"
         PreviewMouseLeftButtonDown="Window_PreviewMouseLeftButtonDown"
         PreviewMouseMove="Window_PreviewMouseMove"
         PreviewMouseLeftButtonUp="Window_PreviewMouseLeftButtonUp"
@@ -30,6 +34,12 @@
                 <MenuItem Header="中大 (4×4)" Click="MenuSize4x4_Click" />
                 <MenuItem Header="大号 (5×4)" Click="MenuSize5x4_Click" />
             </MenuItem>
+            <MenuItem x:Name="AutoHideMenuItem" Header="贴边自动隐藏" IsCheckable="True" Click="MenuAutoHide_Click" />
+            <MenuItem Header="隐藏停靠边缘">
+                <MenuItem x:Name="DockRightMenuItem" Header="屏幕右边缘" IsCheckable="True" Tag="Right" Click="MenuDockEdge_Click" />
+                <MenuItem x:Name="DockLeftMenuItem" Header="屏幕左边缘" IsCheckable="True" Tag="Left" Click="MenuDockEdge_Click" />
+                <MenuItem x:Name="DockTopMenuItem" Header="屏幕顶部边缘" IsCheckable="True" Tag="Top" Click="MenuDockEdge_Click" />
+            </MenuItem>
             <MenuItem x:Name="LockPositionMenuItem" Header="固定位置与大小" IsCheckable="True" Click="MenuLockPosition_Click" />
             <MenuItem Header="重命名..." Click="MenuRename_Click" />
             <MenuItem Header="打开整理中心" Click="MenuManager_Click" />
@@ -38,101 +48,121 @@
         </ContextMenu>
     </Window.ContextMenu>
 
-    <Grid Margin="6">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+    <Grid>
+        <!-- 正常收纳盒卡片主体 -->
+        <Grid x:Name="CardRoot" Margin="6">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-        <!-- 手机桌面文件夹风格的半透明圆角方盒 -->
-        <Border x:Name="CardBorder"
-                Grid.Row="0"
-                CornerRadius="22"
-                Background="#B81E2430"
-                BorderBrush="#48FFFFFF"
-                BorderThickness="1.2"
-                Padding="10"
-                Cursor="Hand">
-            <Border.Effect>
-                <DropShadowEffect Color="#000000" BlurRadius="12" ShadowDepth="2" Opacity="0.38" />
-            </Border.Effect>
+            <!-- 手机桌面文件夹风格的半透明圆角方盒 -->
+            <Border x:Name="CardBorder"
+                    Grid.Row="0"
+                    CornerRadius="22"
+                    Background="#B81E2430"
+                    BorderBrush="#48FFFFFF"
+                    BorderThickness="1.2"
+                    Padding="10"
+                    Cursor="Hand">
+                <Border.Effect>
+                    <DropShadowEffect Color="#000000" BlurRadius="12" ShadowDepth="2" Opacity="0.38" />
+                </Border.Effect>
 
-            <Grid>
-                <ItemsControl x:Name="PreviewIconsControl">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <UniformGrid Rows="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=GridRows}"
-                                         Columns="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=GridColumns}" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border Margin="3"
-                                    CornerRadius="6"
-                                    Background="#18FFFFFF"
-                                    Padding="2">
-                                <Image Source="{Binding Icon}"
-                                       Width="30"
-                                       Height="30"
-                                       Stretch="Uniform"
-                                       RenderOptions.BitmapScalingMode="HighQuality" />
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <Grid>
+                    <ItemsControl x:Name="PreviewIconsControl">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Rows="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=GridRows}"
+                                             Columns="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=GridColumns}" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="3"
+                                        CornerRadius="6"
+                                        Background="#18FFFFFF"
+                                        Padding="2">
+                                    <Image Source="{Binding Icon}"
+                                           Width="30"
+                                           Height="30"
+                                           Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
 
-                <!-- 空状态提示 -->
-                <TextBlock x:Name="EmptyHintText"
-                           Text="拖入图标"
-                           Foreground="#99FFFFFF"
+                    <!-- 空状态提示 -->
+                    <TextBlock x:Name="EmptyHintText"
+                               Text="拖入图标"
+                               Foreground="#99FFFFFF"
+                               FontSize="12"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Visibility="Collapsed" />
+                </Grid>
+            </Border>
+
+            <!-- 底部标题 + 数量 -->
+            <Border Grid.Row="1"
+                    Margin="0,5,0,0"
+                    Padding="6,2"
+                    CornerRadius="8"
+                    Background="#7A000000"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center">
+                <TextBlock x:Name="GroupTitleText"
+                           Text="分组"
+                           Foreground="White"
                            FontSize="12"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
-                           Visibility="Collapsed" />
-            </Grid>
-        </Border>
+                           FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"
+                           MaxWidth="220"
+                           HorizontalAlignment="Center" />
+            </Border>
 
-        <!-- 底部标题 + 数量 -->
-        <Border Grid.Row="1"
-                Margin="0,5,0,0"
-                Padding="6,2"
-                CornerRadius="8"
-                Background="#7A000000"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center">
-            <TextBlock x:Name="GroupTitleText"
-                       Text="分组"
-                       Foreground="White"
-                       FontSize="12"
-                       FontWeight="SemiBold"
-                       TextTrimming="CharacterEllipsis"
-                       MaxWidth="220"
-                       HorizontalAlignment="Center" />
-        </Border>
+            <!-- 右边缘、下边缘与右下角缩放手柄 -->
+            <Border x:Name="RightResizeGrip"
+                    Grid.Row="0"
+                    Width="7"
+                    HorizontalAlignment="Right"
+                    Background="Transparent"
+                    Cursor="SizeWE"
+                    MouseLeftButtonDown="ResizeGrip_MouseLeftButtonDown" />
+            <Border x:Name="BottomResizeGrip"
+                    Grid.Row="0"
+                    Height="7"
+                    VerticalAlignment="Bottom"
+                    Background="Transparent"
+                    Cursor="SizeNS"
+                    MouseLeftButtonDown="ResizeGrip_MouseLeftButtonDown" />
+            <Border x:Name="CornerResizeGrip"
+                    Grid.Row="0"
+                    Width="14"
+                    Height="14"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Background="Transparent"
+                    Cursor="SizeNWSE"
+                    MouseLeftButtonDown="ResizeGrip_MouseLeftButtonDown" />
+        </Grid>
 
-        <!-- 右边缘、下边缘与右下角缩放手柄 -->
-        <Border x:Name="RightResizeGrip"
-                Grid.Row="0"
-                Width="7"
-                HorizontalAlignment="Right"
-                Background="Transparent"
-                Cursor="SizeWE"
-                MouseLeftButtonDown="ResizeGrip_MouseLeftButtonDown" />
-        <Border x:Name="BottomResizeGrip"
-                Grid.Row="0"
-                Height="7"
-                VerticalAlignment="Bottom"
-                Background="Transparent"
-                Cursor="SizeNS"
-                MouseLeftButtonDown="ResizeGrip_MouseLeftButtonDown" />
-        <Border x:Name="CornerResizeGrip"
-                Grid.Row="0"
-                Width="14"
-                Height="14"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Bottom"
-                Background="Transparent"
-                Cursor="SizeNWSE"
-                MouseLeftButtonDown="ResizeGrip_MouseLeftButtonDown" />
+        <!-- 贴边隐藏时的极细半透明感应条 -->
+        <Border x:Name="PeekStrip"
+                CornerRadius="6"
+                Background="#CC1E2430"
+                BorderBrush="#7793C5FD"
+                BorderThickness="1"
+                Cursor="Hand"
+                Visibility="Collapsed">
+            <Border x:Name="PeekIndicator"
+                    Width="3"
+                    Height="36"
+                    CornerRadius="2"
+                    Background="#CC93C5FD"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center" />
+        </Border>
     </Grid>
 </Window>

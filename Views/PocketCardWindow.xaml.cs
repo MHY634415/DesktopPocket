@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using DesktopPocket.Models;
 using DesktopPocket.Services;
 
@@ -37,10 +40,22 @@ namespace DesktopPocket.Views
         private bool _isMouseDown;
         private bool _isDraggingWindow;
 
+        private const double CardMinWidth = 124;
+        private const double CardMinHeight = 148;
+        private const double StripThickness = 12;
+        private const double StripLength = 84;
+
         private string _resizeMode;
         private Point _resizeStartScreenPos;
         private double _resizeStartWidth;
         private double _resizeStartHeight;
+
+        private bool _isHiddenToEdge;
+        private bool _isContextMenuOpen;
+        private bool _isExpandedOpen;
+        private double _anchorX;
+        private double _anchorY;
+        private readonly DispatcherTimer _autoHideTimer;
 
         public PocketGroup Group
         {
@@ -51,9 +66,19 @@ namespace DesktopPocket.Views
         {
             InitializeComponent();
             _group = group;
-            Width = group.Width >= 124 ? group.Width : 160;
-            Height = group.Height >= 148 ? group.Height : 188;
+            if (string.IsNullOrEmpty(_group.DockEdge))
+            {
+                _group.DockEdge = "Right";
+            }
+
+            _autoHideTimer = new DispatcherTimer();
+            _autoHideTimer.Interval = TimeSpan.FromMilliseconds(800);
+            _autoHideTimer.Tick += AutoHideTimer_Tick;
+
+            Width = GetNormalWidth();
+            Height = GetNormalHeight();
             SourceInitialized += Window_SourceInitialized;
+
             if (_group.HasRelativePos)
             {
                 ApplyResponsivePosition();
@@ -65,7 +90,207 @@ namespace DesktopPocket.Views
                 ApplyResponsivePosition();
                 UpdateRelativePositionFromCurrent();
             }
+
+            _anchorX = Left;
+            _anchorY = Top;
+
+            if (_group.AutoHide)
+            {
+                Topmost = true;
+                CollapseToEdge();
+            }
+            else
+            {
+                Topmost = false;
+            }
+
             RefreshView();
+        }
+
+        private double GetNormalWidth()
+        {
+            return _group.Width >= CardMinWidth ? _group.Width : 160;
+        }
+
+        private double GetNormalHeight()
+        {
+            return _group.Height >= CardMinHeight ? _group.Height : 188;
+        }
+
+        private string NormalizedDockEdge()
+        {
+            if (string.Equals(_group.DockEdge, "Left", StringComparison.OrdinalIgnoreCase)) return "Left";
+            if (string.Equals(_group.DockEdge, "Top", StringComparison.OrdinalIgnoreCase)) return "Top";
+            return "Right";
+        }
+
+        private void AutoHideTimer_Tick(object sender, EventArgs e)
+        {
+            _autoHideTimer.Stop();
+            if (_group.AutoHide &&
+                !_isHiddenToEdge &&
+                !IsMouseOver &&
+                !_isContextMenuOpen &&
+                !_isExpandedOpen &&
+                !_isDraggingWindow &&
+                string.IsNullOrEmpty(_resizeMode))
+            {
+                CollapseToEdge();
+            }
+        }
+
+        public void CollapseToEdge()
+        {
+            if (!_group.AutoHide)
+            {
+                return;
+            }
+
+            _autoHideTimer.Stop();
+            _isHiddenToEdge = true;
+            Topmost = true;
+            CardRoot.Visibility = Visibility.Collapsed;
+            PeekStrip.Visibility = Visibility.Visible;
+
+            int count = _group.Items != null ? _group.Items.Count : 0;
+            PeekStrip.ToolTip = string.Format("{0} ({1}) - 移入显示", _group.Name, count);
+
+            Rect work = SystemParameters.WorkArea;
+            string edge = NormalizedDockEdge();
+            if (edge == "Left")
+            {
+                Width = StripThickness;
+                Height = StripLength;
+                Left = work.Left;
+                Top = Clamp(_anchorY, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - StripLength - 8));
+                PeekIndicator.Width = 3;
+                PeekIndicator.Height = 36;
+            }
+            else if (edge == "Top")
+            {
+                Width = StripLength;
+                Height = StripThickness;
+                Top = work.Top;
+                Left = Clamp(_anchorX, work.Left + 8, Math.Max(work.Left + 8, work.Right - StripLength - 8));
+                PeekIndicator.Width = 36;
+                PeekIndicator.Height = 3;
+            }
+            else
+            {
+                Width = StripThickness;
+                Height = StripLength;
+                Left = work.Right - StripThickness;
+                Top = Clamp(_anchorY, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - StripLength - 8));
+                PeekIndicator.Width = 3;
+                PeekIndicator.Height = 36;
+            }
+        }
+
+        public void ExpandFromEdge()
+        {
+            _autoHideTimer.Stop();
+            bool wasHidden = _isHiddenToEdge;
+            _isHiddenToEdge = false;
+            PeekStrip.Visibility = Visibility.Collapsed;
+            CardRoot.Visibility = Visibility.Visible;
+
+            double normalW = GetNormalWidth();
+            double normalH = GetNormalHeight();
+            Width = normalW;
+            Height = normalH;
+
+            if (_group.AutoHide)
+            {
+                Topmost = true;
+                Rect work = SystemParameters.WorkArea;
+                string edge = NormalizedDockEdge();
+                if (edge == "Left")
+                {
+                    Left = work.Left;
+                    Top = Clamp(_anchorY, work.Top, Math.Max(work.Top, work.Bottom - normalH));
+                }
+                else if (edge == "Top")
+                {
+                    Top = work.Top;
+                    Left = Clamp(_anchorX, work.Left, Math.Max(work.Left, work.Right - normalW));
+                }
+                else
+                {
+                    Left = work.Right - normalW;
+                    Top = Clamp(_anchorY, work.Top, Math.Max(work.Top, work.Bottom - normalH));
+                }
+            }
+
+            if (wasHidden)
+            {
+                DoubleAnimation fadeIn = new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(130));
+                CardRoot.BeginAnimation(OpacityProperty, fadeIn);
+            }
+            else
+            {
+                CardRoot.BeginAnimation(OpacityProperty, null);
+                CardRoot.Opacity = 1.0;
+            }
+        }
+
+        private static double Clamp(double value, double min, double max)
+        {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
+        }
+
+        public void NotifyExpandedWindowState(bool isOpen)
+        {
+            _isExpandedOpen = isOpen;
+            if (isOpen)
+            {
+                _autoHideTimer.Stop();
+            }
+            else if (_group.AutoHide && !IsMouseOver && !_isContextMenuOpen)
+            {
+                _autoHideTimer.Stop();
+                _autoHideTimer.Start();
+            }
+        }
+
+        private void Window_MouseEnter(object sender, MouseEventArgs e)
+        {
+            _autoHideTimer.Stop();
+            if (_group.AutoHide && _isHiddenToEdge)
+            {
+                ExpandFromEdge();
+            }
+        }
+
+        private void Window_MouseLeave(object sender, MouseEventArgs e)
+        {
+            if (_group.AutoHide &&
+                !_isHiddenToEdge &&
+                !_isContextMenuOpen &&
+                !_isExpandedOpen &&
+                !_isDraggingWindow &&
+                string.IsNullOrEmpty(_resizeMode))
+            {
+                _autoHideTimer.Stop();
+                _autoHideTimer.Start();
+            }
+        }
+
+        private void Window_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+        {
+            _isContextMenuOpen = true;
+            _autoHideTimer.Stop();
+        }
+
+        private void Window_ContextMenuClosing(object sender, ContextMenuEventArgs e)
+        {
+            _isContextMenuOpen = false;
+            if (_group.AutoHide && !IsMouseOver && !_isExpandedOpen)
+            {
+                _autoHideTimer.Stop();
+                _autoHideTimer.Start();
+            }
         }
 
         private void Window_SourceInitialized(object sender, EventArgs e)
@@ -79,6 +304,7 @@ namespace DesktopPocket.Views
 
         protected override void OnClosed(EventArgs e)
         {
+            _autoHideTimer.Stop();
             if (_hwndSource != null)
             {
                 _hwndSource.RemoveHook(WndProc);
@@ -114,6 +340,19 @@ namespace DesktopPocket.Views
 
         public void ApplyResponsivePosition()
         {
+            if (_group.AutoHide)
+            {
+                if (_isHiddenToEdge)
+                {
+                    CollapseToEdge();
+                }
+                else
+                {
+                    ExpandFromEdge();
+                }
+                return;
+            }
+
             Rect work = SystemParameters.WorkArea;
             double availW = Math.Max(0.0, work.Width - Width);
             double availH = Math.Max(0.0, work.Height - Height);
@@ -126,6 +365,8 @@ namespace DesktopPocket.Views
 
             Left = Math.Max(work.Left, Math.Min(maxLeft, targetX));
             Top = Math.Max(work.Top, Math.Min(maxTop, targetY));
+            _anchorX = Left;
+            _anchorY = Top;
             _group.X = Left;
             _group.Y = Top;
         }
@@ -138,13 +379,17 @@ namespace DesktopPocket.Views
 
             Left = Math.Max(work.Left, Math.Min(maxLeft, x));
             Top = Math.Max(work.Top, Math.Min(maxTop, y));
+            _anchorX = Left;
+            _anchorY = Top;
             UpdateRelativePositionFromCurrent();
         }
 
         private void UpdateGridCapacity()
         {
-            int cols = Math.Max(2, (int)Math.Floor((Width - 32.0) / 40.0));
-            int rows = Math.Max(2, (int)Math.Floor((Height - 66.0) / 40.0));
+            double w = _isHiddenToEdge ? GetNormalWidth() : Width;
+            double h = _isHiddenToEdge ? GetNormalHeight() : Height;
+            int cols = Math.Max(2, (int)Math.Floor((w - 32.0) / 40.0));
+            int rows = Math.Max(2, (int)Math.Floor((h - 66.0) / 40.0));
             GridColumns = cols;
             GridRows = rows;
         }
@@ -153,10 +398,18 @@ namespace DesktopPocket.Views
         {
             UpdateGridCapacity();
             LockPositionMenuItem.IsChecked = _group.IsLocked;
-            GroupTitleText.MaxWidth = Math.Max(120, Width - 24);
+            AutoHideMenuItem.IsChecked = _group.AutoHide;
+            string edge = NormalizedDockEdge();
+            DockRightMenuItem.IsChecked = edge == "Right";
+            DockLeftMenuItem.IsChecked = edge == "Left";
+            DockTopMenuItem.IsChecked = edge == "Top";
+
+            double normalW = GetNormalWidth();
+            GroupTitleText.MaxWidth = Math.Max(120, normalW - 24);
 
             int count = _group.Items != null ? _group.Items.Count : 0;
             GroupTitleText.Text = string.Format("{0} ({1})", _group.Name, count);
+            PeekStrip.ToolTip = string.Format("{0} ({1}) - 移入显示", _group.Name, count);
 
             int capacity = GridColumns * GridRows;
             List<PocketItem> preview = new List<PocketItem>();
@@ -213,11 +466,11 @@ namespace DesktopPocket.Views
 
                 if (_resizeMode == "Right" || _resizeMode == "Corner")
                 {
-                    Width = Math.Max(MinWidth, Math.Min(MaxWidth, _resizeStartWidth + dx));
+                    Width = Math.Max(CardMinWidth, Math.Min(MaxWidth, _resizeStartWidth + dx));
                 }
                 if (_resizeMode == "Bottom" || _resizeMode == "Corner")
                 {
-                    Height = Math.Max(MinHeight, Math.Min(MaxHeight, _resizeStartHeight + dy));
+                    Height = Math.Max(CardMinHeight, Math.Min(MaxHeight, _resizeStartHeight + dy));
                 }
 
                 int oldCap = GridColumns * GridRows;
@@ -249,6 +502,10 @@ namespace DesktopPocket.Views
                 }
                 _isMouseDown = false;
                 MoveToPositionAndUpdateRelative(Left, Top);
+                if (_group.AutoHide)
+                {
+                    ExpandFromEdge();
+                }
                 App.CurrentApp.SaveState();
             }
         }
@@ -271,7 +528,14 @@ namespace DesktopPocket.Views
             if (_isMouseDown && !_isDraggingWindow)
             {
                 _isMouseDown = false;
-                OpenExpanded();
+                if (_isHiddenToEdge)
+                {
+                    ExpandFromEdge();
+                }
+                else
+                {
+                    OpenExpanded();
+                }
             }
             _isMouseDown = false;
             _isDraggingWindow = false;
@@ -301,6 +565,12 @@ namespace DesktopPocket.Views
 
         private void Window_DragEnter(object sender, DragEventArgs e)
         {
+            _autoHideTimer.Stop();
+            if (_group.AutoHide && _isHiddenToEdge)
+            {
+                ExpandFromEdge();
+            }
+
             if (e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(PocketExpandedWindow.DragFormatName))
             {
                 e.Effects = DragDropEffects.Move;
@@ -318,6 +588,11 @@ namespace DesktopPocket.Views
         {
             CardBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x48, 0xFF, 0xFF, 0xFF));
             CardBorder.BorderThickness = new Thickness(1.2);
+            if (_group.AutoHide && !IsMouseOver && !_isExpandedOpen)
+            {
+                _autoHideTimer.Stop();
+                _autoHideTimer.Start();
+            }
         }
 
         private void Window_Drop(object sender, DragEventArgs e)
@@ -380,6 +655,60 @@ namespace DesktopPocket.Views
         {
             _group.IsLocked = LockPositionMenuItem.IsChecked;
             App.CurrentApp.SaveState();
+        }
+
+        private void MenuAutoHide_Click(object sender, RoutedEventArgs e)
+        {
+            bool enable = AutoHideMenuItem.IsChecked;
+            _group.AutoHide = enable;
+            if (enable)
+            {
+                Rect work = SystemParameters.WorkArea;
+                if (Left - work.Left <= 40)
+                {
+                    _group.DockEdge = "Left";
+                }
+                else if (Top - work.Top <= 40)
+                {
+                    _group.DockEdge = "Top";
+                }
+                else if (string.IsNullOrEmpty(_group.DockEdge))
+                {
+                    _group.DockEdge = "Right";
+                }
+                _anchorX = Left;
+                _anchorY = Top;
+                Topmost = true;
+                RefreshView();
+                App.CurrentApp.SaveState();
+                CollapseToEdge();
+            }
+            else
+            {
+                Topmost = false;
+                ExpandFromEdge();
+                MoveToPositionAndUpdateRelative(Left, Top);
+                RefreshView();
+                App.CurrentApp.SaveState();
+            }
+        }
+
+        private void MenuDockEdge_Click(object sender, RoutedEventArgs e)
+        {
+            MenuItem mi = sender as MenuItem;
+            string edge = mi != null ? (mi.Tag as string) : "Right";
+            if (string.IsNullOrEmpty(edge))
+            {
+                edge = "Right";
+            }
+            _group.DockEdge = edge;
+            _group.AutoHide = true;
+            Topmost = true;
+            _anchorX = Left;
+            _anchorY = Top;
+            RefreshView();
+            App.CurrentApp.SaveState();
+            CollapseToEdge();
         }
 
         private void MenuRename_Click(object sender, RoutedEventArgs e)
