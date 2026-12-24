@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -33,6 +34,32 @@ namespace DesktopPocket.Views
         }
 
         private const int WM_DPICHANGED = 0x02E0;
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
         private HwndSource _hwndSource;
 
         private readonly PocketGroup _group;
@@ -82,30 +109,87 @@ namespace DesktopPocket.Views
 
             Width = GetNormalWidth();
             Height = GetNormalHeight();
+            _anchorX = group.X;
+            _anchorY = group.Y;
             SourceInitialized += Window_SourceInitialized;
 
+            Rect initWork = GetCurrentWorkAreaInDips();
             if (_group.HasRelativePos)
             {
-                ApplyResponsivePosition();
+                SyncAnchorFromRelative(initWork);
             }
             else
             {
                 Left = group.X;
                 Top = group.Y;
-                ApplyResponsivePosition();
+                double maxL = Math.Max(initWork.Left, initWork.Right - Width);
+                double maxT = Math.Max(initWork.Top, initWork.Bottom - Height);
+                Left = Clamp(Left, initWork.Left, maxL);
+                Top = Clamp(Top, initWork.Top, maxT);
+                _anchorX = Left;
+                _anchorY = Top;
                 UpdateRelativePositionFromCurrent();
             }
-
-            _anchorX = Left;
-            _anchorY = Top;
 
             Topmost = false;
             if (_group.AutoHide)
             {
                 CollapseToEdge();
             }
+            else
+            {
+                ApplyResponsivePosition();
+            }
 
             RefreshView();
+        }
+
+        private Rect GetCurrentWorkAreaInDips()
+        {
+            try
+            {
+                PresentationSource source = PresentationSource.FromVisual(this);
+                if (source != null && source.CompositionTarget != null)
+                {
+                    IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                        if (monitor != IntPtr.Zero)
+                        {
+                            MONITORINFO mi = new MONITORINFO();
+                            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                            if (GetMonitorInfo(monitor, ref mi))
+                            {
+                                Matrix m = source.CompositionTarget.TransformFromDevice;
+                                Point tl = m.Transform(new Point(mi.rcWork.Left, mi.rcWork.Top));
+                                Point br = m.Transform(new Point(mi.rcWork.Right, mi.rcWork.Bottom));
+                                double w = Math.Max(100, br.X - tl.X);
+                                double h = Math.Max(100, br.Y - tl.Y);
+                                return new Rect(tl.X, tl.Y, w, h);
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return SystemParameters.WorkArea;
+        }
+
+        private void SyncAnchorFromRelative(Rect work)
+        {
+            if (!_group.HasRelativePos)
+            {
+                return;
+            }
+            double normalW = GetNormalWidth();
+            double normalH = GetNormalHeight();
+            double availW = Math.Max(0.0, work.Width - normalW);
+            double availH = Math.Max(0.0, work.Height - normalH);
+            _anchorX = work.Left + Clamp(_group.RelativeX, 0.0, 1.0) * availW;
+            _anchorY = work.Top + Clamp(_group.RelativeY, 0.0, 1.0) * availH;
         }
 
         private double GetNormalWidth()
@@ -157,7 +241,8 @@ namespace DesktopPocket.Views
             int count = _group.Items != null ? _group.Items.Count : 0;
             PeekStrip.ToolTip = string.Format("{0} ({1}) - 移入显示", _group.Name, count);
 
-            Rect work = SystemParameters.WorkArea;
+            Rect work = GetCurrentWorkAreaInDips();
+            SyncAnchorFromRelative(work);
             string edge = NormalizedDockEdge();
             if (edge == "Left")
             {
@@ -204,7 +289,8 @@ namespace DesktopPocket.Views
             if (_group.AutoHide)
             {
                 Topmost = false;
-                Rect work = SystemParameters.WorkArea;
+                Rect work = GetCurrentWorkAreaInDips();
+                SyncAnchorFromRelative(work);
                 string edge = NormalizedDockEdge();
                 if (edge == "Left")
                 {
@@ -313,6 +399,7 @@ namespace DesktopPocket.Views
             {
                 _hwndSource.AddHook(WndProc);
             }
+            ApplyResponsivePosition();
         }
 
         protected override void OnClosed(EventArgs e)
@@ -342,9 +429,11 @@ namespace DesktopPocket.Views
 
         public void UpdateRelativePositionFromCurrent()
         {
-            Rect work = SystemParameters.WorkArea;
-            double availW = Math.Max(1.0, work.Width - Width);
-            double availH = Math.Max(1.0, work.Height - Height);
+            Rect work = GetCurrentWorkAreaInDips();
+            double normalW = _isHiddenToEdge ? GetNormalWidth() : Width;
+            double normalH = _isHiddenToEdge ? GetNormalHeight() : Height;
+            double availW = Math.Max(1.0, work.Width - normalW);
+            double availH = Math.Max(1.0, work.Height - normalH);
             _group.RelativeX = Math.Max(0.0, Math.Min(1.0, (Left - work.Left) / availW));
             _group.RelativeY = Math.Max(0.0, Math.Min(1.0, (Top - work.Top) / availH));
             _group.HasRelativePos = true;
@@ -354,8 +443,10 @@ namespace DesktopPocket.Views
 
         public void ApplyResponsivePosition()
         {
+            Rect work = GetCurrentWorkAreaInDips();
             if (_group.AutoHide)
             {
+                SyncAnchorFromRelative(work);
                 if (_isHiddenToEdge)
                 {
                     CollapseToEdge();
@@ -367,7 +458,6 @@ namespace DesktopPocket.Views
                 return;
             }
 
-            Rect work = SystemParameters.WorkArea;
             double availW = Math.Max(0.0, work.Width - Width);
             double availH = Math.Max(0.0, work.Height - Height);
 
@@ -387,7 +477,7 @@ namespace DesktopPocket.Views
 
         public void MoveToPositionAndUpdateRelative(double x, double y)
         {
-            Rect work = SystemParameters.WorkArea;
+            Rect work = GetCurrentWorkAreaInDips();
             double maxLeft = Math.Max(work.Left, work.Right - Width);
             double maxTop = Math.Max(work.Top, work.Bottom - Height);
 
@@ -677,7 +767,7 @@ namespace DesktopPocket.Views
             _group.AutoHide = enable;
             if (enable)
             {
-                Rect work = SystemParameters.WorkArea;
+                Rect work = GetCurrentWorkAreaInDips();
                 if (Left - work.Left <= 40)
                 {
                     _group.DockEdge = "Left";
