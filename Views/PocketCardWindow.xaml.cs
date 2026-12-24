@@ -56,6 +56,7 @@ namespace DesktopPocket.Views
         private double _anchorX;
         private double _anchorY;
         private readonly DispatcherTimer _autoHideTimer;
+        private readonly DispatcherTimer _hoverExpandTimer;
 
         public PocketGroup Group
         {
@@ -74,6 +75,10 @@ namespace DesktopPocket.Views
             _autoHideTimer = new DispatcherTimer();
             _autoHideTimer.Interval = TimeSpan.FromMilliseconds(800);
             _autoHideTimer.Tick += AutoHideTimer_Tick;
+
+            _hoverExpandTimer = new DispatcherTimer();
+            _hoverExpandTimer.Interval = TimeSpan.FromMilliseconds(150);
+            _hoverExpandTimer.Tick += HoverExpandTimer_Tick;
 
             Width = GetNormalWidth();
             Height = GetNormalHeight();
@@ -94,14 +99,10 @@ namespace DesktopPocket.Views
             _anchorX = Left;
             _anchorY = Top;
 
+            Topmost = false;
             if (_group.AutoHide)
             {
-                Topmost = true;
                 CollapseToEdge();
-            }
-            else
-            {
-                Topmost = false;
             }
 
             RefreshView();
@@ -147,8 +148,9 @@ namespace DesktopPocket.Views
             }
 
             _autoHideTimer.Stop();
+            _hoverExpandTimer.Stop();
             _isHiddenToEdge = true;
-            Topmost = true;
+            Topmost = false;
             CardRoot.Visibility = Visibility.Collapsed;
             PeekStrip.Visibility = Visibility.Visible;
 
@@ -201,7 +203,7 @@ namespace DesktopPocket.Views
 
             if (_group.AutoHide)
             {
-                Topmost = true;
+                Topmost = false;
                 Rect work = SystemParameters.WorkArea;
                 string edge = NormalizedDockEdge();
                 if (edge == "Left")
@@ -254,17 +256,28 @@ namespace DesktopPocket.Views
             }
         }
 
-        private void Window_MouseEnter(object sender, MouseEventArgs e)
+        private void HoverExpandTimer_Tick(object sender, EventArgs e)
         {
-            _autoHideTimer.Stop();
-            if (_group.AutoHide && _isHiddenToEdge)
+            _hoverExpandTimer.Stop();
+            if (_group.AutoHide && _isHiddenToEdge && IsMouseOver)
             {
                 ExpandFromEdge();
             }
         }
 
+        private void Window_MouseEnter(object sender, MouseEventArgs e)
+        {
+            _autoHideTimer.Stop();
+            if (_group.AutoHide && _isHiddenToEdge)
+            {
+                _hoverExpandTimer.Stop();
+                _hoverExpandTimer.Start();
+            }
+        }
+
         private void Window_MouseLeave(object sender, MouseEventArgs e)
         {
+            _hoverExpandTimer.Stop();
             if (_group.AutoHide &&
                 !_isHiddenToEdge &&
                 !_isContextMenuOpen &&
@@ -305,6 +318,7 @@ namespace DesktopPocket.Views
         protected override void OnClosed(EventArgs e)
         {
             _autoHideTimer.Stop();
+            _hoverExpandTimer.Stop();
             if (_hwndSource != null)
             {
                 _hwndSource.RemoveHook(WndProc);
@@ -678,7 +692,7 @@ namespace DesktopPocket.Views
                 }
                 _anchorX = Left;
                 _anchorY = Top;
-                Topmost = true;
+                Topmost = false;
                 RefreshView();
                 App.CurrentApp.SaveState();
                 CollapseToEdge();
@@ -703,7 +717,7 @@ namespace DesktopPocket.Views
             }
             _group.DockEdge = edge;
             _group.AutoHide = true;
-            Topmost = true;
+            Topmost = false;
             _anchorX = Left;
             _anchorY = Top;
             RefreshView();
